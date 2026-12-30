@@ -144,6 +144,10 @@ jobs:
           set -euo pipefail
           # Write with -o rather than a shell redirect: uv colorizes stdout,
           # and the escape codes make the file unparseable to pip-audit.
+          # GHSA-rr9w-vmjp-9cg9 (2026-12-30): Pillow <= 13.0.0 ImageMath INT32_MIN / -1
+          # overflow has no patched release on PyPI yet (13.0.0 is latest), and this
+          # package does not invoke ImageMath (pillow is transitive via pdfplumber).
           uv export --locked --format requirements-txt --no-emit-project \
             -o requirements.audit.txt
-          uv run --with 'pip-audit==2.9.0' pip-audit --strict -r requirements.audit.txt
+          uv run --with 'pip-audit==2.9.0' pip-audit --strict \
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r requirements.audit.txt
