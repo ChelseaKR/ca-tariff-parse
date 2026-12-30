@@ -14,11 +14,18 @@ import functools
 import json
 import sys
 import tempfile
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from .calendar import CalendarError, render, summary
 from .check import PROPERTY_IDS, CheckError, check, to_json, to_text, unmet
 from .diff import DiffError, schedule_diff
+from .dispatch import (
+    DerProfile,
+    DispatchError,
+    format_dispatch_summary,
+    plan_dispatch,
+)
 from .explain import SelectorError, explain, fence_table, parse_selectors
 from .explain import to_text as explain_text
 from .export import ExportError, render_csv, render_jsonl, rows, table_names
@@ -27,7 +34,8 @@ from .history import HistoryError, parse_match, read_legs, timelines
 from .history import to_jsonl as history_jsonl
 from .history import to_text as history_text
 from .loader import load as load_parse
-from .model import DISCLAIMER, ParsedSchedule
+from .mcp_server import serve_stdio
+from .model import DISCLAIMER, ParsedSchedule, SchemaError
 from .parser import PARSER_VERSION, parse_manifest_document, parse_path
 from .profiles import UnknownProfileError, names, resolve
 from .reconcile import ReconcileError, read_record, reconcile, render_json, render_text
@@ -428,6 +436,63 @@ def _cmd_history(args: argparse.Namespace) -> int:
     return EXIT_NO_MATCH
 
 
+def _parse_cli_decimal(raw: str | None, field: str, default: str = "0") -> Decimal:
+    if raw is None:
+        return Decimal(default)
+    try:
+        return Decimal(raw)
+    except InvalidOperation as exc:
+        raise DispatchError(f"invalid decimal for {field}: {raw!r}") from exc
+
+
+def _resolve_parsed_schedule(ref: str, baseline_dir: Path) -> ParsedSchedule:
+    candidate = Path(ref)
+    if candidate.is_file():
+        return load_parse(candidate)
+    by_id = baseline_dir / f"{ref}.json"
+    if by_id.is_file():
+        return load_parse(by_id)
+    raise DispatchError(f"parsed schedule not found at {candidate} or {by_id}")
+
+
+def _cmd_dispatch(args: argparse.Namespace) -> int:
+    """Compute a deterministic cited EV/battery dispatch plan."""
+    schedule = _resolve_parsed_schedule(args.parsed, Path(args.baseline_dir))
+    profile = DerProfile(
+        max_charge_kw=_parse_cli_decimal(args.max_charge_kw, "--max-charge-kw"),
+        charge_needed_kwh=_parse_cli_decimal(args.charge_kwh, "--charge-kwh"),
+        battery_kwh=_parse_cli_decimal(args.battery_kwh, "--battery-kwh"),
+        max_discharge_kw=_parse_cli_decimal(args.max_discharge_kw, "--max-discharge-kw"),
+        round_trip_efficiency=_parse_cli_decimal(args.efficiency, "--efficiency", default="0.90"),
+    )
+    plan = plan_dispatch(
+        schedule,
+        profile,
+        season=args.season,
+        on_date=args.date,
+        day_type=args.day_type,
+        rate_category=args.rate_category,
+        effective_from=args.effective_from,
+        group=args.group,
+    )
+    text = (
+        json.dumps(plan.to_dict(), indent=2, ensure_ascii=False) + "\n"
+        if args.json
+        else format_dispatch_summary(plan)
+    )
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    """Run the read-only JSON-RPC 2.0 MCP server over stdio."""
+    serve_stdio(baseline_dir=Path(args.baseline_dir))
+    return EXIT_OK
+
+
 def _cmd_calendar(args: argparse.Namespace) -> int:
     """Write the time rules the document stated, and the list of what it did not."""
     rendered = render(load_parse(args.parsed))
@@ -711,6 +776,68 @@ def build_parser() -> argparse.ArgumentParser:
     p_history.add_argument("-o", "--output", help="write here instead of stdout")
     p_history.set_defaults(func=_cmd_history)
 
+    p_dispatch = subparsers.add_parser(
+        "dispatch",
+        help="compute a deterministic, cited EV/battery dispatch plan from a parsed schedule",
+    )
+    p_dispatch.add_argument(
+        "parsed",
+        help="path to a parsed JSON file, or a baseline document id under --baseline-dir",
+    )
+    p_dispatch.add_argument("--season", help="season name (e.g. Summer, Non-Summer, Winter)")
+    p_dispatch.add_argument(
+        "--date",
+        help="ISO date YYYY-MM-DD to resolve season, holiday, and effective rate vintage",
+    )
+    p_dispatch.add_argument(
+        "--day-type",
+        choices=("weekday", "weekend"),
+        help="day type (defaults to weekday, or inferred from --date)",
+    )
+    p_dispatch.add_argument("--rate-category", help="rate category code (e.g. RT02, RF01)")
+    p_dispatch.add_argument(
+        "--effective-from", help="rate effective date label (e.g. 'January 1, 2026')"
+    )
+    p_dispatch.add_argument("--group", help="charge group heading for unbundled schedules")
+    p_dispatch.add_argument(
+        "--charge-kwh", help="energy needed for EV/load charging in kWh (decimal)"
+    )
+    p_dispatch.add_argument("--battery-kwh", help="usable battery storage capacity in kWh")
+    p_dispatch.add_argument(
+        "--max-charge-kw", required=True, help="maximum charge power in kW (required)"
+    )
+    p_dispatch.add_argument(
+        "--max-discharge-kw",
+        default="0",
+        help="maximum battery discharge power in kW (default: 0)",
+    )
+    p_dispatch.add_argument(
+        "--efficiency",
+        default="0.90",
+        help="battery round-trip efficiency in (0, 1] (default: 0.90)",
+    )
+    p_dispatch.add_argument(
+        "--baseline-dir",
+        default=str(DEFAULT_BASELINE_DIR),
+        help="where baselines live when resolving by document id (default: data/parsed)",
+    )
+    p_dispatch.add_argument(
+        "--json", action="store_true", help="write the dispatch plan as JSON instead of text"
+    )
+    p_dispatch.add_argument("-o", "--output", help="write the report here instead of stdout")
+    p_dispatch.set_defaults(func=_cmd_dispatch)
+
+    p_mcp = subparsers.add_parser(
+        "mcp",
+        help="run the read-only JSON-RPC 2.0 MCP server over stdio",
+    )
+    p_mcp.add_argument(
+        "--baseline-dir",
+        default=str(DEFAULT_BASELINE_DIR),
+        help="directory of parsed JSON schedules to serve (default: data/parsed)",
+    )
+    p_mcp.set_defaults(func=_cmd_mcp)
+
     p_calendar = subparsers.add_parser(
         "calendar",
         help="render the stated TOU windows and holidays as iCalendar rules",
@@ -811,10 +938,12 @@ def main(argv: list[str] | None = None) -> int:
         SourceError,
         UnknownProfileError,
         DiffError,
+        DispatchError,
         ExportError,
         CalendarError,
         HistoryError,
         ReconcileError,
+        SchemaError,
     ) as error:
         sys.stderr.write(f"error: {error}\n")
         return EXIT_ERROR
