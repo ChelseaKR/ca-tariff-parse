@@ -92,6 +92,48 @@ and, when the real source documents are present locally, all seven of those
 too, so the schema and the code that emits `parse`'s output cannot drift
 apart unnoticed.
 
+## Deterministic DER/EV dispatch and read-only MCP server
+
+Once a schedule is parsed into cited JSON, `ca-tariff-parse` can optimize EV
+charging and battery arbitrage windows deterministically using `Decimal` math
+and expose the same cited lookup and dispatch engine as a zero-dependency
+read-only Model Context Protocol (MCP) server over stdio (`list_schedules`,
+`lookup_rate`, `plan_der_dispatch`) so an LLM never does tariff arithmetic in
+prose.
+
+```bash
+# Optimize EV charging and battery arbitrage on SMUD R-TOD (offline baseline)
+ca-tariff-parse dispatch smud-r-tod \
+  --date 2026-07-15 --rate-category RT02 \
+  --charge-kwh 40 --battery-kwh 13.5 \
+  --max-charge-kw 10 --max-discharge-kw 5 --efficiency 0.90
+
+# Run the read-only MCP server over stdio
+ca-tariff-parse mcp --baseline-dir data/parsed
+```
+
+Actual output from the SMUD R-TOD baseline:
+
+```text
+Schedule: smud-r-tod (R-TOD)
+Season: Summer (Jun 1 - Sept 30) | Day type: weekday | Date: 2026-07-15
+Effective: January 1, 2026 | Rate category: RT02
+
+Optimal charging (40 kWh @ 10 kW max):
+  00:00-01:00  10 kWh  @ $0.1550/kWh (Off-Peak) = $1.5500  [smud-r-tod p.2 sheet R-TOD-2 II.A L18]
+  01:00-02:00  10 kWh  @ $0.1550/kWh (Off-Peak) = $1.5500  [smud-r-tod p.2 sheet R-TOD-2 II.A L18]
+  02:00-03:00  10 kWh  @ $0.1550/kWh (Off-Peak) = $1.5500  [smud-r-tod p.2 sheet R-TOD-2 II.A L18]
+  03:00-04:00  10 kWh  @ $0.1550/kWh (Off-Peak) = $1.5500  [smud-r-tod p.2 sheet R-TOD-2 II.A L18]
+  Optimal charging cost:    $6.2000
+  Naive peak charging cost: $13.4340
+  Charging savings:         $7.2340
+
+Battery arbitrage (efficiency 0.9):
+  Charge 00:00 (5.555555555555555555555555556 kWh @ $0.1550/kWh [smud-r-tod p.2 sheet R-TOD-2 II.A L18]) -> Discharge 17:00 (5 kWh @ $0.3765/kWh [smud-r-tod p.2 sheet R-TOD-2 II.A L16]) | net $1.0214
+  ...
+  Net daily arbitrage savings: $2.4820
+```
+
 ## The rule that outranks everything else
 
 **Never invent a rate, a rate structure, a time window, or a citation.**
