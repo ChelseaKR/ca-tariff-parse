@@ -71,6 +71,20 @@ jobs:
         # here. The synthetic fixtures exercise the full parser offline.
         run: uv run pytest
 
+      - name: Deterministic MCP tool_use evaluation gate
+        run: |
+          uv run ca-tariff-parse mcp-eval \
+            --suite evals/mcp_tool_use_gate.json \
+            --baseline-dir data/parsed \
+            -o /tmp/mcp-eval-evidence.json
+          test -s /tmp/mcp-eval-evidence.json
+
+      - name: Build static dispatch and citation explorer
+        run: |
+          uv run ca-tariff-parse site --parsed-dir data/parsed --out /tmp/site-check
+          test -s /tmp/site-check/index.html
+          test -s /tmp/site-check/schedules.json
+
       - name: Confirm the parser refuses to emit an uncited value
         run: |
           uv run ca-tariff-parse parse \

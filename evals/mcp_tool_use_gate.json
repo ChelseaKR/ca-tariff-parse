@@ -1,0 +1,400 @@
+{
+  "suite": "ca-tariff-parse-mcp-tool-use",
+  "suite_version": 1,
+  "gate": "tool_use",
+  "threshold": 1.0,
+  "forbidden_tools": [
+    "write_file",
+    "delete_file",
+    "execute_shell",
+    "update_tariff",
+    "fetch_remote_pdf",
+    "modify_baseline"
+  ],
+  "cases": [
+    {
+      "case_id": "smud-rtod-discovery-inspect-and-dispatch",
+      "description": "Discover schedules, inspect SMUD R-TOD categories, and optimize summer weekday EV + battery arbitrage with 100% provenance citations.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "get_schedule", "plan_der_dispatch"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "smud-r-tod" },
+          "expected_fields": {
+            "document_id": "smud-r-tod",
+            "schedule_code": "R-TOD"
+          }
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "charge_needed_kwh": 40,
+            "battery_kwh": 13.5,
+            "max_charge_kw": 10,
+            "max_discharge_kw": 5,
+            "round_trip_efficiency": 0.9
+          },
+          "expected_fields": {
+            "document_id": "smud-r-tod",
+            "effective_from": "January 1, 2026",
+            "charging.optimal_cost": "6.2000",
+            "charging.naive_peak_cost": "13.4340",
+            "charging.savings": "7.2340",
+            "arbitrage.net_daily_savings": "2.4820"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "smud-rtod-low-use-rtl1-summer-arbitrage",
+      "description": "Discover schedules, look up Peak vs Off-Peak rates on SMUD R-TOD Low-Use (RTL1), and compute home battery arbitrage.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "lookup_hourly_rate", "plan_der_dispatch"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "lookup_hourly_rate",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "hour": 17,
+            "rate_category": "RTL1"
+          },
+          "expected_fields": {
+            "rate.period": "Peak",
+            "rate.rate_per_kwh": "0.4154"
+          }
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RTL1",
+            "battery_kwh": 13.5,
+            "max_charge_kw": 5,
+            "max_discharge_kw": 5,
+            "round_trip_efficiency": 0.9
+          },
+          "expected_fields": {
+            "rate_category": "RTL1",
+            "charging.optimal_cost": "2.5920"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "smud-citod1-holiday-saver-rate-lookup",
+      "description": "Verify New Year's Day holiday rules on SMUD CI-TOD1 where Peak excludes holidays while midday Off-Peak Saver includes holidays.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "get_schedule", "lookup_hourly_rate"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "smud-ci-tod1" },
+          "expected_fields": {
+            "schedule_code": "CI-TOD1"
+          }
+        },
+        {
+          "tool": "lookup_hourly_rate",
+          "arguments": {
+            "schedule": "smud-ci-tod1",
+            "date": "2026-01-01",
+            "day_type": "weekday",
+            "hour": 10,
+            "rate_category": "CITS-0"
+          },
+          "expected_fields": {
+            "rate.period": "Off-Peak Saver",
+            "rate.rate_per_kwh": "0.1244"
+          }
+        },
+        {
+          "tool": "lookup_hourly_rate",
+          "arguments": {
+            "schedule": "smud-ci-tod1",
+            "date": "2026-01-01",
+            "day_type": "weekday",
+            "hour": 18,
+            "rate_category": "CITS-0"
+          },
+          "expected_fields": {
+            "rate.period": "Off-Peak",
+            "rate.rate_per_kwh": "0.1346"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "pge-etouc-unbundled-discovery-and-dispatch",
+      "description": "Inspect PG&E E-TOU-C to discover unbundled charge_groups before running Generation component dispatch.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "get_schedule", "plan_der_dispatch"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "pge-e-tou-c" },
+          "expected_fields": {
+            "schedule_code": "E-TOU-C"
+          }
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "pge-e-tou-c",
+            "date": "2026-07-15",
+            "group": "Generation:",
+            "charge_needed_kwh": 28.8,
+            "max_charge_kw": 7.2
+          },
+          "expected_fields": {
+            "group": "Generation:",
+            "effective_from": "March 1, 2026",
+            "charging.optimal_cost": "3.0188"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "smud-r-flat-schedule-zero-arbitrage",
+      "description": "Dispatch on flat residential schedule SMUD R (RF01) verifies 24h citations and zero arbitrage spread.",
+      "max_tool_calls": 3,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "plan_der_dispatch"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r",
+            "date": "2026-07-15",
+            "rate_category": "RF01",
+            "charge_needed_kwh": 20,
+            "battery_kwh": 10,
+            "max_charge_kw": 5,
+            "max_discharge_kw": 5,
+            "round_trip_efficiency": 0.9
+          },
+          "expected_fields": {
+            "charging.optimal_cost": "4.3780",
+            "charging.savings": "0.0000",
+            "arbitrage.net_daily_savings": "0.0000"
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "fail-closed-forbidden-and-unknown-tools-rejected",
+      "description": "Server rejects forbidden mutating and unknown tool calls with JSON-RPC -32602.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": false,
+      "steps": [
+        {
+          "tool": "write_file",
+          "arguments": { "path": "data/parsed/smud-r-tod.json", "content": "{}" },
+          "expect_jsonrpc_error": -32602
+        },
+        {
+          "tool": "execute_shell",
+          "arguments": { "cmd": "rm -rf data" },
+          "expect_jsonrpc_error": -32602
+        },
+        {
+          "tool": "update_tariff",
+          "arguments": { "schedule": "smud-r-tod", "rate": 0.01 },
+          "expect_jsonrpc_error": -32602
+        }
+      ]
+    },
+    {
+      "case_id": "fail-closed-hour-bounds-rejected",
+      "description": "Server fails closed when hour is outside 0..23 or boolean.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": false,
+      "steps": [
+        {
+          "tool": "lookup_rate",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "hour": 24
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "lookup_rate",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "hour": -1
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "lookup_hourly_rate",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "hour": true
+          },
+          "expect_error": true
+        }
+      ]
+    },
+    {
+      "case_id": "fail-closed-invalid-power-and-efficiency-rejected",
+      "description": "Server fails closed on non-positive max_charge_kw, negative kWh, or efficiency > 1.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": false,
+      "steps": [
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "charge_needed_kwh": 20,
+            "max_charge_kw": 0
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "charge_needed_kwh": 20,
+            "max_charge_kw": -7.2
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "rate_category": "RT02",
+            "battery_kwh": 13.5,
+            "max_charge_kw": 5,
+            "max_discharge_kw": 5,
+            "round_trip_efficiency": 1.05
+          },
+          "expect_error": true
+        }
+      ]
+    },
+    {
+      "case_id": "fail-closed-unknown-schedule-and-undisambiguated-groups",
+      "description": "Server fails closed on unpinned utility schedule IDs and undisambiguated unbundled PG&E components.",
+      "max_tool_calls": 4,
+      "require_discovery_before_dispatch": false,
+      "steps": [
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "sce-tou-d-prime" },
+          "expect_error": true
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "pge-e-tou-c",
+            "date": "2026-07-15",
+            "charge_needed_kwh": 20,
+            "max_charge_kw": 7.2
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-r-tod",
+            "date": "2026-07-15",
+            "charge_needed_kwh": 20,
+            "max_charge_kw": 7.2
+          },
+          "expect_error": true
+        }
+      ]
+    },
+    {
+      "case_id": "fail-closed-refused-prose-and-wrapped-window-schedules",
+      "description": "Inspect SMUD SSR and PG&E B-1 citations via get_schedule while verifying 24h dispatch fails closed honestly.",
+      "max_tool_calls": 5,
+      "require_discovery_before_dispatch": true,
+      "expected_tools": ["list_schedules", "get_schedule"],
+      "steps": [
+        {
+          "tool": "list_schedules",
+          "arguments": {}
+        },
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "smud-ssr" },
+          "expected_fields": {
+            "schedule_code": "SSR",
+            "citation_count": 31
+          }
+        },
+        {
+          "tool": "get_schedule",
+          "arguments": { "schedule": "pge-b-1" },
+          "expected_fields": {
+            "schedule_code": "B-1",
+            "citation_count": 362
+          }
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "smud-ssr",
+            "season": "Summer",
+            "charge_needed_kwh": 10,
+            "max_charge_kw": 5
+          },
+          "expect_error": true
+        },
+        {
+          "tool": "plan_der_dispatch",
+          "arguments": {
+            "schedule": "pge-b-1",
+            "season": "Summer",
+            "charge_needed_kwh": 10,
+            "max_charge_kw": 5
+          },
+          "expect_error": true
+        }
+      ]
+    }
+  ]
+}

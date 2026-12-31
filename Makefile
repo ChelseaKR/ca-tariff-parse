@@ -3,7 +3,7 @@ SOURCES_DIR ?= sources
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install lint fmt typecheck test verify coverage coverage-real fetch verify-source \
+.PHONY: help install lint fmt typecheck test mcp-eval site verify coverage coverage-real fetch verify-source \
         golden watch watch-log watch-baseline dist-check clean
 
 help: ## Show this help
@@ -27,7 +27,13 @@ typecheck: ## Strict type check
 test: ## Run the test suite with the coverage floor
 	$(UV) run pytest
 
-verify: install lint typecheck test ## Everything CI runs
+mcp-eval: ## Run deterministic MCP tool_use evaluation gate
+	$(UV) run ca-tariff-parse mcp-eval --suite evals/mcp_tool_use_gate.json --baseline-dir data/parsed
+
+site: ## Build the static DER/EV dispatch and citation explorer
+	$(UV) run ca-tariff-parse site --parsed-dir data/parsed --out site
+
+verify: install lint typecheck test mcp-eval ## Everything CI runs
 
 dist-check: ## Build sdist and wheel, install the wheel in a clean venv, run it (uploads nothing)
 	scripts/dist-check.sh
@@ -89,5 +95,5 @@ watch-baseline: ## Regenerate the watch baselines from the pinned documents (rev
 	$(UV) run ca-tariff-parse baseline --dir $(SOURCES_DIR)
 
 clean: ## Remove build and test artifacts
-	rm -rf .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov dist build
+	rm -rf .pytest_cache .ruff_cache .mypy_cache .coverage htmlcov dist build site
 	find . -name __pycache__ -type d -prune -exec rm -rf {} +

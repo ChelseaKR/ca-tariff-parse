@@ -43,7 +43,7 @@ def test_mcp_lifecycle_initialize_notification_and_ping() -> None:
     assert ping_resp == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
 
-def test_mcp_tools_list_exposes_three_read_only_tools() -> None:
+def test_mcp_tools_list_exposes_four_read_only_tools() -> None:
     resp = handle_request(
         {"jsonrpc": "2.0", "id": 10, "method": "tools/list"},
         baseline_dir=PARSED_DIR,
@@ -52,10 +52,52 @@ def test_mcp_tools_list_exposes_three_read_only_tools() -> None:
     result: Any = resp["result"]
     tools = result["tools"]
     names = [t["name"] for t in tools]
-    assert names == ["list_schedules", "lookup_rate", "plan_der_dispatch"]
+    assert names == ["list_schedules", "get_schedule", "lookup_rate", "plan_der_dispatch"]
     for tool in tools:
         assert tool["annotations"]["readOnlyHint"] is True
         assert tool["inputSchema"]["type"] == "object"
+
+
+def test_mcp_tool_get_schedule_and_fail_closed() -> None:
+    server = TariffMcpServer(baseline_dir=PARSED_DIR)
+    resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": "tools/call",
+            "params": {"name": "get_schedule", "arguments": {"schedule": "smud-r-tod"}},
+        }
+    )
+    assert resp is not None
+    res: Any = resp["result"]
+    assert res["isError"] is False
+    payload = res["structuredContent"]
+    assert payload["document_id"] == "smud-r-tod"
+    assert payload["schedule_code"] == "R-TOD"
+    assert payload["rate_categories"] == ["RT02", "RTL1"]
+    assert payload["citation_count"] == 366
+
+    missing_arg = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tools/call",
+            "params": {"name": "get_schedule", "arguments": {}},
+        }
+    )
+    assert missing_arg is not None
+    assert missing_arg["result"]["isError"] is True  # type: ignore[index]
+
+    unknown_sched = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "tools/call",
+            "params": {"name": "get_schedule", "arguments": {"schedule": "unknown-id"}},
+        }
+    )
+    assert unknown_sched is not None
+    assert unknown_sched["result"]["isError"] is True  # type: ignore[index]
 
 
 def test_mcp_tool_list_schedules() -> None:

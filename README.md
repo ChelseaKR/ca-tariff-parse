@@ -17,6 +17,84 @@ sheet, section and line it was read from.
 > **Not affiliated with, endorsed by, or approved by SMUD or any other
 > utility.** The publishers listed here have no involvement in this project.
 
+## Architecture and operational scale
+
+Live interactive DER/EV dispatch and click-to-cite explorer:
+https://chelseakr.github.io/ca-tariff-parse/
+
+```mermaid
+flowchart LR
+  PDF["Published PDF Schedule (SHA-256 Pinned)"] --> SEG["Geometry & Profile Segmenter"]
+  SEG --> REC["Fail-Closed Recognizers & Named Fences"]
+  REC --> JSON["Provenance-Stamped ParsedSchedule JSON"]
+  JSON --> DER["Cited Decimal DER/EV Dispatch Engine"]
+  JSON --> MCP["Zero-Dep stdio MCP Server + tool_use Gate"]
+  JSON --> SITE["Static Dispatch & Citation Explorer (WCAG 2.2 AAA)"]
+```
+
+| Operational dimension | Measured state and guarantee |
+| --- | --- |
+| Pinned tariff corpus | `7` schedules across `2` California utilities (SMUD `R-TOD`, `R`, `CI-TOD1`, `SSR`; PG&E `E-1`, `E-TOU-C`, `B-1`): `710/1,613` content lines recognized (`44.0%`), `292` charges, `14` TOU windows, `22` holidays, `2,023` verified `Provenance` citations |
+| Runtime dependencies | `0` external dependencies for baseline loading, `Decimal` DER/EV dispatch, `stdio` JSON-RPC MCP server, MCP `tool_use` gate, and static site builder (`pdfplumber>=0.11.4` is imported lazily only when reading raw PDF geometry) |
+| Determinism & tariff math | Exact Python `Decimal` and browser scaled `BigInt` fixed-point arithmetic (never IEEE-754 `float`); byte-identical JSON, CSV, iCalendar, and static HTML builds |
+| Fail-closed guarantees | Dual provenance audit (`Cited` constructor + independent `assert_fully_cited` walk), named refusal fences (`explain --fences`), 3-state property checker (`check`), and Gauntlet-aligned MCP `tool_use` evaluation gate (`make mcp-eval`) |
+| Source redistribution | ADR 0003 compliant: zero source PDFs and zero verbatim utility PDF prose snippets redistributed in `data/parsed/` or the static site |
+| Live explorer | https://chelseakr.github.io/ca-tariff-parse/ (`ca-tariff-parse site --out site`) |
+
+## Field findings
+
+Every figure below is computed deterministically from `data/parsed/*.json` by
+`ca_tariff_parse.site.compute_field_findings` and pinned in CI by
+`tests/test_published_figures.py` and `tests/test_site.py`:
+
+- **Corpus provenance accounting:** Across the `7` pinned SMUD and PG&E
+  schedules (`2` publishers), the parser recognizes `710/1,613` content lines
+  (`44.0%`) and emits `2,023` verified `Provenance` citations across `292`
+  charges (`181` energy usage, `110` fixed or demand, `1` credit), `14`
+  time-of-use windows, `22` holiday rules, `7` proration rules, and `11`
+  enumerated conditions. Four schedules (`smud-r-tod`, `smud-ci-tod1`,
+  `smud-r`, `pge-e-tou-c`) close 24-hour energy dispatch cleanly; three
+  (`pge-b-1`, `pge-e-1`, `smud-ssr`) fail closed on 24-hour dispatch rather
+  than guessing wrapped hours, usage tiers, or prose prices.
+- **Residential summer vs non-summer battery efficiency floor (SMUD `R-TOD`):**
+  On SMUD `R-TOD` (`RT02`, effective January 1, 2026), summer weekday Peak
+  (`$0.3765/kWh`, `smud-r-tod p.2 sheet R-TOD-2 II.A L16`) minus Off-Peak
+  (`$0.1550/kWh`, `smud-r-tod p.2 sheet R-TOD-2 II.A L18`) yields a
+  `$0.2215/kWh` spread (`2.43x`) requiring at least `41.2%` (`0.4117`)
+  round-trip battery efficiency for positive TOU arbitrage. In Non-Summer
+  (`$0.1776/kWh` vs `$0.1285/kWh`), the spread narrows to `$0.0491/kWh`
+  (`1.38x`) and raises the breakeven efficiency floor to `72.4%` (`0.7235`).
+- **Standard commercial TOU vs storage option (PG&E `B-1` vs `B1-ST`):**
+  On PG&E `B-1` (`Total TOU Energy Rates`, effective March 1, 2026), standard
+  `B-1 Rates` carry a `$0.07004/kWh` summer spread (`$0.47087` vs `$0.40083`;
+  `85.1%` breakeven efficiency) and a `$0.03254/kWh` winter spread (`$0.39545`
+  Peak vs `$0.36291` Super Off-Peak) requiring `91.8%` (`0.9177`) round-trip
+  efficiency, making a typical `90%` round-trip battery unprofitable in winter
+  on standard `B-1`. Electing optional `B1-ST Rates` on the same sheet
+  (`pge-b-1 p.3 sheet 61066-E RATES L21-27`) widens the summer spread to
+  `$0.18863/kWh` (`$0.49377` vs `$0.30514`; `61.8%` breakeven efficiency) and
+  the winter spread to `$0.13497/kWh` (`$0.39582` vs `$0.26085`; `65.9%`
+  breakeven efficiency), alongside a `$7.86` per metered kW/month demand charge.
+- **Unbundled generation vs distribution spread asymmetry (PG&E `E-TOU-C`):**
+  On PG&E `E-TOU-C` (effective March 1, 2026), the unbundled `Generation:`
+  component (`pge-e-tou-c p.3 sheet 61126-E RATES L10`) carries a
+  `$0.10300/kWh` summer spread (`$0.20782` vs `$0.10482`; `50.4%` breakeven
+  efficiency), whereas `Distribution**:` (`L13`) carries a `$0.02000/kWh`
+  summer spread (`$0.20388` vs `$0.18388`; `90.2%` breakeven efficiency).
+
+| Schedule & 2026 rate context | Peak ($/kWh) | Off-Peak ($/kWh) | Spread ($/kWh) | Ratio | Min round-trip efficiency | Citations |
+| --- | --- | --- | --- | --- | --- | --- |
+| SMUD R-TOD (RT02) Summer weekday | `$0.3765` | `$0.1550` | `$0.2215` | `2.43x` | `41.2%` | `smud-r-tod p.2 sheet R-TOD-2 II.A L16` / `L18` |
+| SMUD R-TOD (RT02) Non-Summer weekday | `$0.1776` | `$0.1285` | `$0.0491` | `1.38x` | `72.4%` | `smud-r-tod p.2 sheet R-TOD-2 II.A L11` / `L12` |
+| SMUD CI-TOD1 (CITS-0) Summer weekday | `$0.3246` | `$0.1465` | `$0.1781` | `2.22x` | `45.1%` | `smud-ci-tod1 p.2 sheet CI-TOD1-2 II.A L19` / `L20` |
+| SMUD CI-TOD1 (CITS-0) Non-Summer Peak vs Saver | `$0.1540` | `$0.1244` | `$0.0296` | `1.24x` | `80.8%` | `smud-ci-tod1 p.2 sheet CI-TOD1-2 II.A L12` / `L14` |
+| PG&E B-1 (Standard B-1 Rates) Summer | `$0.47087` | `$0.40083` | `$0.07004` | `1.17x` | `85.1%` | `pge-b-1 p.3 sheet 61066-E RATES L21` / `L23` |
+| PG&E B-1 (B1-ST Storage Option) Summer | `$0.49377` | `$0.30514` | `$0.18863` | `1.62x` | `61.8%` | `pge-b-1 p.3 sheet 61066-E RATES L21` / `L23` |
+| PG&E B-1 (Standard B-1 Rates) Winter | `$0.39545` | `$0.36291` | `$0.03254` | `1.09x` | `91.8%` | `pge-b-1 p.3 sheet 61066-E RATES L24` / `L27` |
+| PG&E B-1 (B1-ST Storage Option) Winter | `$0.39582` | `$0.26085` | `$0.13497` | `1.52x` | `65.9%` | `pge-b-1 p.3 sheet 61066-E RATES L24` / `L27` |
+| PG&E E-TOU-C (Generation component) Summer | `$0.20782` | `$0.10482` | `$0.10300` | `1.98x` | `50.4%` | `pge-e-tou-c p.3 sheet 61126-E RATES L10` |
+| PG&E E-TOU-C (Distribution component) Summer | `$0.20388` | `$0.18388` | `$0.02000` | `1.11x` | `90.2%` | `pge-e-tou-c p.3 sheet 61126-E RATES L13` |
+
 ## Quick start
 
 Install a signed release without cloning (needs [uv](https://docs.astral.sh/uv/)):
@@ -95,11 +173,14 @@ apart unnoticed.
 ## Deterministic DER/EV dispatch and read-only MCP server
 
 Once a schedule is parsed into cited JSON, `ca-tariff-parse` can optimize EV
-charging and battery arbitrage windows deterministically using `Decimal` math
-and expose the same cited lookup and dispatch engine as a zero-dependency
-read-only Model Context Protocol (MCP) server over stdio (`list_schedules`,
-`lookup_rate`, `plan_der_dispatch`) so an LLM never does tariff arithmetic in
-prose.
+charging and battery arbitrage windows deterministically using `Decimal` math,
+render a self-contained static browser dispatch and citation explorer
+(`ca-tariff-parse site --out site`), and expose the same cited lookup and
+dispatch engine as a zero-dependency read-only Model Context Protocol (MCP)
+server over stdio (`list_schedules`, `get_schedule`, `lookup_rate`,
+`plan_der_dispatch`) verified in CI by a deterministic Gauntlet-style
+`tool_use` evaluation gate (`ca-tariff-parse mcp-eval`) so an LLM never does
+tariff arithmetic in prose.
 
 ```bash
 # Optimize EV charging and battery arbitrage on SMUD R-TOD (offline baseline)
@@ -108,8 +189,12 @@ ca-tariff-parse dispatch smud-r-tod \
   --charge-kwh 40 --battery-kwh 13.5 \
   --max-charge-kw 10 --max-discharge-kw 5 --efficiency 0.90
 
-# Run the read-only MCP server over stdio
+# Run the read-only MCP server over stdio, or verify its deterministic tool_use gate
 ca-tariff-parse mcp --baseline-dir data/parsed
+ca-tariff-parse mcp-eval --suite evals/mcp_tool_use_gate.json --baseline-dir data/parsed
+
+# Build the zero-dependency static browser DER/EV dispatch & citation explorer
+ca-tariff-parse site --parsed-dir data/parsed --out site
 ```
 
 Actual output from the SMUD R-TOD baseline:
@@ -605,6 +690,10 @@ parses of one document, as Markdown or, with `--jsonl`, one object per change.
 | `calendar <parsed.json>` | Render the stated TOU windows and holidays as iCalendar rules, with a refusal file naming everything it will not express |
 | `reconcile <parsed.json> <urdb.json>` | Audit a URDB rate record you supply against the cited parse, field by field; exits 3 when anything contradicts |
 | `history --id <id>` | Rebuild a value's timeline from the committed watch reports, with the gaps in the record left in it |
+| `dispatch <parsed>` | Compute a deterministic, cited 24-hour EV charging and battery arbitrage dispatch plan |
+| `mcp` | Run the zero-dependency read-only JSON-RPC 2.0 MCP server over stdio |
+| `mcp-eval` | Run deterministic Gauntlet-style MCP `tool_use` evaluation traces and emit an AI Vital Signs JSON report |
+| `site --out <dir>` | Render the static browser DER/EV dispatch and click-to-cite provenance explorer from `data/parsed/` |
 | `baseline` | Write the reviewed parse of each pinned document, for the watch to compare against |
 | `watch` | Download each pinned document and diff any publisher revision against its baseline, and record that it looked (networked) |
 
@@ -1076,10 +1165,10 @@ prices quoted from the sheets with their unit, effective date and heading.
 | CI/CD | Applies, with one gap: `make verify` is the gate and CI runs the same target on every pull request, but `main` requires no status check — it has no ruleset and no branch protection (measured 2026-09-13) — so a red run reports rather than blocks a merge. Requiring the `verify` job is a live repository setting and the intent. |
 | Release & Versioning | Applies: SemVer with a signed-tag release workflow that separates verification from publication. |
 | Observability | Applies: Tier C (library and CLI). No hosted route, so tracing is out of scope for that tier; the tool emits no telemetry by design. |
-| Performance | N/A: no hosted route and no shipped HTML. Parsing one local document has no latency budget to gate on. |
-| Accessibility | N/A: no user interface. The surfaces are a JSON document and plain terminal text. |
+| Performance | Applies to static explorer (`ca-tariff-parse site`): zero external network requests, zero third-party JS bundles, deterministic precomputed `schedules.json`. |
+| Accessibility | Applies: static explorer enforces WCAG 2.2 AAA (`>= 7:1`) text contrast in light and dark modes, `44x44px` control targets, `320px` responsive layout, keyboard landmarks, and `prefers-reduced-motion: reduce`, tested headlessly in `tests/test_site.py`. |
 | Internationalization | N/A: parses English-language tariff documents and ships no user-facing message catalog. See `docs/I18N.md`. |
-| AI Evaluation | N/A: no model and no inference. Parsing is deterministic rule matching over document geometry. |
+| AI Evaluation | Applies to MCP server surface: `make mcp-eval` runs deterministic multi-step `tool_use` trace scenarios in CI enforcing forbidden-tool fail-closed rejection, discovery-before-dispatch ordering, argument bounds, loop budgets, and 100% provenance citations. |
 | Documentation | Applies: this README, the ADR log, and module docstrings that state why a refusal exists. |
 | Quality & Metrics | Applies: coverage floor and complexity ceiling enforced in CI. |
 | AI Development Measurement | Applies: built with agentic assistance; no repository-local metrics ledger yet. |
