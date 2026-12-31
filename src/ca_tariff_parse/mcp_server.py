@@ -25,7 +25,7 @@ from .dispatch import (
     plan_dispatch,
 )
 from .loader import load as load_parse
-from .model import ParsedSchedule, ProvenanceError, SchemaError
+from .model import DISCLAIMER, ParsedSchedule, ProvenanceError, SchemaError
 from .parser import PARSER_VERSION
 
 __all__ = [
@@ -55,6 +55,30 @@ TOOLS: tuple[dict[str, object], ...] = (
         "inputSchema": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+        },
+    },
+    {
+        "name": "get_schedule",
+        "description": (
+            "Return structured metadata, coverage, disambiguation keys (rate categories, "
+            "charge groups, effective dates, seasons), and cited charges, TOU windows, and "
+            "holidays for one parsed tariff schedule. Fails closed if the schedule is unknown."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "required": ["schedule"],
+            "properties": {
+                "schedule": {
+                    "type": "string",
+                    "description": "Schedule document_id (e.g. 'smud-r-tod') or JSON file path.",
+                },
+            },
             "additionalProperties": False,
         },
         "annotations": {
@@ -299,6 +323,50 @@ class TariffMcpServer:
             )
         return _tool_ok({"baseline_dir": str(self._baseline_dir), "schedules": entries})
 
+    def _tool_get_schedule(self, args: Mapping[str, Any]) -> dict[str, object]:
+        schedule_ref = _opt_str_arg(args, "schedule")
+        if not schedule_ref:
+            raise DispatchError("missing required parameter 'schedule'")
+        parsed = self._load_schedule(schedule_ref)
+        raw = parsed.to_json()
+        categories = sorted(
+            {c.rate_category.value for c in parsed.charges if c.rate_category is not None}
+        )
+        groups = sorted({c.group.value for c in parsed.charges if c.group is not None})
+        applies_to = sorted(
+            {c.applies_to.value for c in parsed.charges if c.applies_to is not None}
+        )
+        effective_dates = sorted({c.effective_from.value for c in parsed.charges})
+        seasons = sorted(
+            {w.season.value for w in parsed.tou_windows}
+            | {c.season.value for c in parsed.charges if c.season is not None}
+        )
+        payload: dict[str, object] = {
+            "document_id": parsed.source.document_id,
+            "utility": parsed.source.publisher,
+            "schedule_code": (
+                parsed.identity.schedule_code.value
+                if parsed.identity.schedule_code is not None
+                else None
+            ),
+            "effective": (
+                parsed.identity.effective.value if parsed.identity.effective is not None else None
+            ),
+            "source": raw["source"],
+            "coverage": raw["coverage"],
+            "rate_categories": categories,
+            "charge_groups": groups,
+            "applies_to_options": applies_to,
+            "charge_effective_dates": effective_dates,
+            "seasons": seasons,
+            "charges": raw["charges"],
+            "tou_windows": raw["tou_windows"],
+            "holidays": raw["holidays"],
+            "citation_count": _count_citations(raw),
+            "disclaimer": DISCLAIMER,
+        }
+        return _tool_ok(payload)
+
     def _tool_lookup_rate(self, args: Mapping[str, Any]) -> dict[str, object]:
         schedule_ref = _opt_str_arg(args, "schedule")
         if not schedule_ref:
@@ -366,7 +434,9 @@ class TariffMcpServer:
         try:
             if name == "list_schedules":
                 return _jsonrpc_result(req_id, self._tool_list_schedules())
-            if name == "lookup_rate":
+            if name == "get_schedule":
+                return _jsonrpc_result(req_id, self._tool_get_schedule(raw_args))
+            if name in ("lookup_rate", "lookup_hourly_rate"):
                 return _jsonrpc_result(req_id, self._tool_lookup_rate(raw_args))
             if name == "plan_der_dispatch":
                 return _jsonrpc_result(req_id, self._tool_plan_der_dispatch(raw_args))

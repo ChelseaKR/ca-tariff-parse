@@ -17,6 +17,7 @@ import re
 import pytest
 
 from ca_tariff_parse.parser import parse_manifest_document
+from ca_tariff_parse.site import compute_field_findings
 from ca_tariff_parse.sources import SourceEntry, load_manifest, verify
 
 from .conftest import REPO_ROOT, SOURCES
@@ -24,6 +25,7 @@ from .conftest import REPO_ROOT, SOURCES
 pytestmark = pytest.mark.realdoc
 
 MANIFEST = REPO_ROOT / "sources" / "sources.toml"
+PARSED_DIR = REPO_ROOT / "data" / "parsed"
 README = REPO_ROOT / "README.md"
 HEADING = "## Coverage today"
 #: The columns the table publishes, in the order it publishes them.
@@ -134,3 +136,33 @@ def test_the_frame_names_where_its_own_number_came_from() -> None:
     assert "California Energy Commission" in frame_paragraph
     assert "Electric Load Serving Entities" in frame_paragraph
     assert "2026-08-23" in frame_paragraph, "a retrieved count states when it was retrieved"
+
+
+def test_the_field_findings_table_matches_the_committed_baselines() -> None:
+    """Every empirical figure in `## Field findings` is checked against `data/parsed/`."""
+    text = README.read_text(encoding="utf-8")
+    section = text[text.index("## Field findings") : text.index("## Quick start")]
+    findings = compute_field_findings(PARSED_DIR)
+    benchmarks = findings["benchmarks"]
+    assert isinstance(benchmarks, list) and len(benchmarks) == 10
+
+    table_rows: dict[str, list[str]] = {}
+    for line in section.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = _cells(line)
+        if len(cells) != 7 or cells[0].startswith("Schedule") or set(cells[0]) <= {"-", " "}:
+            continue
+        table_rows[cells[0]] = cells
+
+    assert len(table_rows) == len(benchmarks)
+    for bm in benchmarks:
+        assert isinstance(bm, dict)
+        label = str(bm["label"])
+        assert label in table_rows, f"missing Field findings row: {label}"
+        cells = table_rows[label]
+        assert cells[1] == f"`${bm['peak_per_kwh']}`"
+        assert cells[2] == f"`${bm['offpeak_per_kwh']}`"
+        assert cells[3] == f"`${bm['spread_per_kwh']}`"
+        assert cells[4] == f"`{bm['peak_to_offpeak_ratio']}x`"
+        assert cells[5] == f"`{bm['breakeven_rte_pct']}%`"

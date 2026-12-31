@@ -34,11 +34,18 @@ from .history import HistoryError, parse_match, read_legs, timelines
 from .history import to_jsonl as history_jsonl
 from .history import to_text as history_text
 from .loader import load as load_parse
+from .mcp_eval import (
+    DEFAULT_EVAL_SUITE,
+    McpEvalError,
+    format_eval_summary,
+    run_mcp_eval_suite,
+)
 from .mcp_server import serve_stdio
 from .model import DISCLAIMER, ParsedSchedule, SchemaError
 from .parser import PARSER_VERSION, parse_manifest_document, parse_path
 from .profiles import UnknownProfileError, names, resolve
 from .reconcile import ReconcileError, read_record, reconcile, render_json, render_text
+from .site import SiteError, build_site
 from .sources import (
     DEFAULT_MANIFEST,
     SourceError,
@@ -493,6 +500,30 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_mcp_eval(args: argparse.Namespace) -> int:
+    """Run the deterministic Gauntlet-style MCP tool_use evaluation gate."""
+    report = run_mcp_eval_suite(
+        Path(args.suite),
+        baseline_dir=Path(args.baseline_dir),
+    )
+    json_text = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    if args.output:
+        Path(args.output).write_text(json_text, encoding="utf-8")
+    if args.json:
+        sys.stdout.write(json_text)
+    else:
+        sys.stdout.write(format_eval_summary(report))
+    return EXIT_OK if report.get("passed") is True else EXIT_ERROR
+
+
+def _cmd_site(args: argparse.Namespace) -> int:
+    """Build the static DER/EV dispatch and tariff citation explorer."""
+    written = build_site(Path(args.out), parsed_dir=Path(args.parsed_dir))
+    for path in written.values():
+        sys.stdout.write(f"{path}\n")
+    return EXIT_OK
+
+
 def _cmd_calendar(args: argparse.Namespace) -> int:
     """Write the time rules the document stated, and the list of what it did not."""
     rendered = render(load_parse(args.parsed))
@@ -838,6 +869,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mcp.set_defaults(func=_cmd_mcp)
 
+    p_mcp_eval = subparsers.add_parser(
+        "mcp-eval",
+        help="run deterministic Gauntlet-style MCP tool_use evaluation traces",
+    )
+    p_mcp_eval.add_argument(
+        "--suite",
+        default=str(DEFAULT_EVAL_SUITE),
+        help="path to MCP tool_use evaluation suite JSON (default: evals/mcp_tool_use_gate.json)",
+    )
+    p_mcp_eval.add_argument(
+        "--baseline-dir",
+        default=str(DEFAULT_BASELINE_DIR),
+        help="directory of parsed JSON schedules (default: data/parsed)",
+    )
+    p_mcp_eval.add_argument(
+        "--json",
+        action="store_true",
+        help="emit full Gauntlet-aligned JSON evidence report to stdout",
+    )
+    p_mcp_eval.add_argument("-o", "--output", help="write JSON evidence report to this file")
+    p_mcp_eval.set_defaults(func=_cmd_mcp_eval)
+
+    p_site = subparsers.add_parser(
+        "site",
+        help="build the static browser DER/EV dispatch and provenance explorer",
+    )
+    p_site.add_argument(
+        "--parsed-dir",
+        default=str(DEFAULT_BASELINE_DIR),
+        help="directory holding parsed baseline JSON files (default: data/parsed)",
+    )
+    p_site.add_argument(
+        "--out",
+        default="site",
+        help="output directory for index.html, styles.css, app.js, schedules.json (default: site)",
+    )
+    p_site.set_defaults(func=_cmd_site)
+
     p_calendar = subparsers.add_parser(
         "calendar",
         help="render the stated TOU windows and holidays as iCalendar rules",
@@ -942,8 +1011,10 @@ def main(argv: list[str] | None = None) -> int:
         ExportError,
         CalendarError,
         HistoryError,
+        McpEvalError,
         ReconcileError,
         SchemaError,
+        SiteError,
     ) as error:
         sys.stderr.write(f"error: {error}\n")
         return EXIT_ERROR
